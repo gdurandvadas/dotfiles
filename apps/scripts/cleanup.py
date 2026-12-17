@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Preview disk usage. With --apply, clear stale caches and choose other items to delete."""
+"""Preview disk usage. In a terminal, --apply selects all removable items by default."""
 
 import argparse
 import os
@@ -212,20 +212,27 @@ def inspect_item(path, kind, home, busy, cutoff, builds):
     return Item(path, kind, size, status, identity)
 
 
+def selection_size(items):
+    return f"{len(items)} items, {sum(item.size for item in items) / 1e9:.3f} GB estimated"
+
+
 def choose(options, home):
-    answer = input("Extra items to delete (numbers separated by spaces, Enter for none): ").strip()
-    if not answer:
-        return []
-    tokens = answer.replace(",", " ").split()
+    answer = input("Press Enter for ALL numbered items, or enter only the numbers you want: ").strip()
+    tokens = answer.replace(",", " ").split() if answer else list(options)
     if not tokens or any(t not in options for t in tokens):
         raise ValueError("invalid selection")
-    chosen = [options[t] for t in dict.fromkeys(tokens)]
-    print("Permanently delete these entire items in addition to automatic cleanup?")
+    chosen = [item for t in dict.fromkeys(tokens) for item in options[t]]
+    warnings = {}
+    print("Selected for permanent deletion:")
     for item in chosen:
-        effect = DATA.get(item.kind, "Removes build output or cache files.")
+        print(f"  ~/{item.path.relative_to(home)} ({item.size / 1e9:.3f} GB)")
         if item.kind == "project":
-            effect = "Erases this folder and all of its contents, including any unsaved research."
-        print(f"  ~/{item.path.relative_to(home)} ({item.size / 1e9:.3f} GB)\n    {effect}")
+            warnings["project"] = "Erases the selected project folders, including any research."
+        elif item.kind in DATA:
+            warnings[item.kind] = DATA[item.kind]
+    for warning in warnings.values():
+        print(f"WARNING: {warning}")
+    print(f"Total selected: {selection_size(chosen)}")
     if input("Type DELETE to confirm, anything else cancels: ") != "DELETE":
         raise ValueError("not confirmed")
     return chosen
@@ -236,7 +243,7 @@ def main(argv=None):
     prog = "dotfiles cleanup" if Path(__file__).name.endswith("-cleanup.py") else None
     parser = argparse.ArgumentParser(prog=prog, description=__doc__, allow_abbrev=False)
     parser.add_argument("--apply", action="store_true",
-                        help="clear automatic items and select extras in a terminal")
+                        help="select all removable items in a terminal and confirm deletion")
     parser.add_argument("--builds", action="store_true",
                         help="automatically include stale ignored Cargo targets")
     parser.add_argument("--days", type=int, default=14, help="minimum idle days (default 14, minimum 1)")
@@ -250,7 +257,7 @@ def main(argv=None):
     cutoff = started - args.days * 86400
     before = shutil.disk_usage(home).free
     print(f"{'APPLY' if args.apply else 'PREVIEW'} | {before / 1e9:.1f} GB free | "
-          f"automatic cleanup after {args.days} days", flush=True)
+          "scanning removable items", flush=True)
     busy = busy_dirs()
     items = []
     failed = False
@@ -262,34 +269,40 @@ def main(argv=None):
             print(f"Skipped {path}: {error}", file=sys.stderr)
             failed = True
 
-    plan, options, staging = [], {}, {}
-    for item in sorted(items, key=lambda x: -x.size):
-        if item.status == "automatic":
-            plan.append(item)
-        if item.kind == "staging":
-            staging[item.status] = staging.get(item.status, 0) + item.size
-            continue
+    # Group staging directories so a failed plugin update does not flood the menu.
+    rows = {}
+    for item in items:
+        label = ("Codex staging directories" if item.kind == "staging"
+                 else f"~/{item.path.relative_to(home)}")
+        rows.setdefault((label, item.status), []).append(item)
+
+    options = {}
+    for (label, status), group in sorted(rows.items(), key=lambda row: -sum(i.size for i in row[1])):
         number = ""
-        if item.status in {"data", "build", "recent"}:
+        if status in {"automatic", "data", "build", "recent"}:
             number = str(len(options) + 1)
-            options[number] = item
-        label = f"~/{item.path.relative_to(home)}"
-        print(f"{number:>3}  {item.size / 1e9:8.3f} GB  {item.status:14} {label}")
-    for status, size in staging.items():
-        print(f"     {size / 1e9:8.3f} GB  {status:14} Codex staging directories")
-    print(f"Automatic cleanup: {sum(i.size for i in plan) / 1e9:.3f} GB estimated")
-    if not args.apply:
-        print("No changes. Run with --apply to clean automatic items and choose numbered extras.")
+            options[number] = group
+        size = sum(i.size for i in group)
+        print(f"{number:>3}  {size / 1e9:8.3f} GB  {status:14} {label}")
+    if not options:
+        print("No removable items found.")
         return int(failed)
-    if options:
-        if sys.stdin.isatty():
-            try:
-                plan.extend(choose(options, home))
-            except (ValueError, EOFError, KeyboardInterrupt):
-                print("Cancelled. Nothing deleted.")
-                return 1
-        else:
-            print("No interactive terminal. Skipping numbered items.")
+
+    plan = [item for group in options.values() for item in group]
+    if not args.apply or sys.stdin.isatty():
+        print(f"Default selection (all numbered items): {selection_size(plan)}")
+        if not args.apply:
+            print("Preview only. Run with --apply to review and confirm deletion.")
+            return int(failed)
+        try:
+            plan = choose(options, home)
+        except (ValueError, EOFError, KeyboardInterrupt):
+            print("Cancelled. Nothing deleted.")
+            return 1
+    else:
+        # Never turn piped input, a scheduled job or an absent terminal into consent.
+        plan = [item for item in plan if item.status == "automatic"]
+        print(f"No terminal. Automatic cleanup only: {selection_size(plan)}")
 
     removed = 0
     if plan:

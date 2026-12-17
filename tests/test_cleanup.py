@@ -67,12 +67,34 @@ class CleanupTests(unittest.TestCase):
         tool = self.stale(self.home / ".asdf/installs/rust/old", "rustc")
         self.apply()
         self.assertTrue(tool.exists())
-        for answers in [("",), ("0", ""), ("2", ""), ("invalid", ""), ("1", "delete")]:
+        for answers in [("", ""), ("0", ""), ("2", ""), ("invalid", ""), ("1", "delete")]:
             with self.subTest(answers=answers):
                 self.select(*answers)
                 self.assertTrue(tool.exists())
         self.select("1", "DELETE")
         self.assertFalse(tool.exists())
+
+    def test_enter_selects_all_except_protected_items_and_still_requires_delete(self):
+        cache = self.stale(self.cache)
+        data = self.stale(self.home / ".local/share/opencode", "opencode.db")
+        recent = self.stale(self.home / "Library/Caches/go-build")
+        os.utime(recent, None)
+        protected = self.stale(self.home / ".codex/sessions")
+        self.select("", "")
+        self.assertTrue(all(p.exists() for p in (cache, data, recent, protected)))
+        self.select("", "DELETE")
+        self.assertFalse(any(p.exists() for p in (cache, data, recent)))
+        self.assertTrue(protected.exists())
+
+    def test_explicit_numbers_replace_all_including_automatic_caches(self):
+        cache = self.stale(self.cache)
+        data = self.stale(self.home / ".local/share/opencode", "opencode.db", "x" * 65536)
+        self.select("1,bad", "DELETE")
+        self.assertTrue(cache.exists())
+        self.assertTrue(data.exists())
+        self.select("1", "DELETE")
+        self.assertTrue(cache.exists())
+        self.assertFalse(data.exists())
 
     def test_manual_selection_can_remove_a_recent_cache(self):
         entry = self.stale(self.cache)
