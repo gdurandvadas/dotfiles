@@ -28,6 +28,8 @@ class CleanupTests(unittest.TestCase):
         env = dict(HOME=str(self.home), PROJECTS_DIR=str(self.home / "Code"),
                    PATH=os.environ["PATH"], GIT_CONFIG_NOSYSTEM="1")
         stack.enter_context(patch.dict(os.environ, env, clear=True))
+        stack.enter_context(patch.object(sys.stdin, "isatty", return_value=False))
+        stack.enter_context(patch("builtins.input", side_effect=AssertionError("unexpected prompt")))
         spec = importlib.util.spec_from_file_location("cleanup", SCRIPT)
         self.cleanup = importlib.util.module_from_spec(spec)
         stack.enter_context(patch.dict(sys.modules, cleanup=self.cleanup))
@@ -48,6 +50,68 @@ class CleanupTests(unittest.TestCase):
         with patch.object(self.cleanup, "open_paths", return_value=set(opened)):
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(self.cleanup.main(["--apply", *args]), 0)
+
+    def select(self, *answers):
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(sys.stdin, "isatty", return_value=True))
+            stack.enter_context(patch("builtins.input", side_effect=answers))
+            stack.enter_context(patch.object(self.cleanup, "open_paths", return_value=set()))
+            stack.enter_context(redirect_stdout(io.StringIO()))
+            stack.enter_context(redirect_stderr(io.StringIO()))
+            try:
+                self.cleanup.main(["--apply"])
+            except SystemExit:
+                pass  # An invalid choice may abort instead of returning an error.
+
+    def test_optional_directory_requires_tty_valid_choice_and_exact_confirmation(self):
+        tool = self.stale(self.home / ".asdf/installs/rust/old", "rustc")
+        self.apply()
+        self.assertTrue(tool.exists())
+        for answers in [("",), ("0", ""), ("2", ""), ("invalid", ""), ("1", "delete")]:
+            with self.subTest(answers=answers):
+                self.select(*answers)
+                self.assertTrue(tool.exists())
+        self.select("1", "DELETE")
+        self.assertFalse(tool.exists())
+
+    def test_manual_selection_can_remove_a_recent_cache(self):
+        entry = self.stale(self.cache)
+        os.utime(entry, None)
+        self.select("1", "DELETE")
+        self.assertFalse(entry.exists())
+
+    def test_confirmed_single_file_selection_leaves_its_siblings(self):
+        data = self.home / "Library/Containers/com.docker.docker/Data/vms/0/data"
+        image = self.stale(data, "Docker.raw")
+        other = self.stale(data, "unrelated")
+        self.select("1", "DELETE")
+        self.assertFalse(image.exists())
+        self.assertTrue(other.exists())
+
+    def test_select_multiple_folders_preserves_project_files_and_settings(self):
+        subprocess.run(["git", "init", "-q"], cwd=self.repo, check=True, capture_output=True)
+        (self.repo / ".gitignore").write_text("/.local/\n")
+        local = self.repo / ".local"
+        data = self.stale(local / "climate", "run.bin")
+        result = self.stale(local / "physical", "run.bin")
+        source = self.stale(local, "work.patch")
+        settings = self.stale(self.home / "Library/Application Support/Cursor/User", "settings.json")
+        self.select("1, 2", "DELETE")
+        self.assertFalse(data.exists())
+        self.assertFalse(result.exists())
+        self.assertTrue(source.exists())
+        self.assertTrue(settings.exists())
+
+    def test_cannot_select_live_docker_disk_or_tracked_project(self):
+        data = self.home / "Library/Containers/com.docker.docker/Data/vms/0/data"
+        image = self.stale(data, "Docker.raw")
+        entry = self.stale(self.repo / ".local/tracked")
+        subprocess.run(["git", "init", "-q"], cwd=self.repo, check=True, capture_output=True)
+        subprocess.run(["git", "add", ".local/tracked"], cwd=self.repo, check=True)
+        with patch.object(Path, "is_socket", return_value=True):
+            self.select("1", "DELETE")
+        self.assertTrue(image.exists())
+        self.assertTrue(entry.exists())
 
     def test_preview_and_age_validation_never_delete(self):
         entry = self.stale(self.cache)

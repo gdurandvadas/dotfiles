@@ -62,6 +62,9 @@
 
   // Agents
   "agent_servers": {
+    "codex-acp": {
+      "type": "registry"
+    }
   },
 
   // Language-specific settings
