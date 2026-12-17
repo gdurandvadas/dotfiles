@@ -36,24 +36,24 @@ Python 3.9 or newer. The installed command includes its own Python interpreter.
 
 ```sh
 dotfiles cleanup                         # preview sizes and available choices
-dotfiles cleanup --apply                 # clean automatic items and choose extras
-dotfiles cleanup --builds --days 30      # preview with automatic cleanup of older builds
+dotfiles cleanup --apply                 # select all removable items and confirm
+dotfiles cleanup --builds --days 30      # mark builds older than 30 days as automatic
 dotfiles cleanup --builds --days 30 --apply
 ```
 
-In a terminal, `--apply` lists numbered items in addition to automatic cleanup. Enter the
-numbers shown in that run, separated by spaces or commas. Review the exact paths and type
-`DELETE` to permanently remove them. A different confirmation cancels the entire run.
-Press Enter at the first prompt for automatic cleanup alone. Non-interactive runs skip
-all numbered items.
+In a terminal, `dotfiles cleanup --apply` selects **all numbered items by default**.
+Press Enter to review all of them, or type numbers separated by spaces or commas
+to select only those items. Review the paths, warnings and total, then type `DELETE`
+to permanently remove the selection. Any other confirmation cancels the entire run.
+
+The default includes project data, installed tools, VM disks and recent caches.
+**Deleting Docker.raw erases all local Docker images, containers, and volumes,
+including any databases.** In-use and protected items have no number and are skipped.
+Non-interactive runs only remove items marked `automatic`.
 
 - Automatic cleanup covers stale Codex plugin staging, sample model caches, Go build
   data, npm downloads, pnpm metadata and the Gradle build cache. The default age is
   14 days. `--builds` adds eligible Cargo targets. Tools may rebuild or download files.
-- You can select newer caches and builds, ignored project `.local` subfolders, old asdf
-  installations, application data and VM disks. **Selecting Docker.raw erases all local
-  Docker images, containers, and volumes, including any databases.** Quit the corresponding
-  app first. Only select data you can afford to lose.
 - The script checks open files and rechecks choices before removal. Project folders
   must be ignored and untracked. Cargo targets also need a manifest and cache tag.
   Project discovery covers three levels under `PROJECTS_DIR` (default `~/Code`).
