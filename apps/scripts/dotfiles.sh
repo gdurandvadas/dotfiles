@@ -15,7 +15,7 @@ usage() {
   echo "       dotfiles workstation apply"
   echo "       dotfiles update [--darwin] [nix flake update inputs...]"
   echo ""
-  echo "  cleanup           - preview idle caches or remove them with --apply"
+  echo "  cleanup           - preview disk usage or choose what to remove with --apply"
   echo "  apply             - apply Home Manager config (config files only)"
   echo "  workstation apply - apply nix-darwin config (also runs brew installs/upgrades)"
   echo "  update            - nix flake update, then apply Home Manager config"

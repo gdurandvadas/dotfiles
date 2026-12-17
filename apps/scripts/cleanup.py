@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Preview disk usage and optionally remove idle, reproducible macOS developer caches."""
+"""Preview disk usage. With --apply, clear stale caches and choose other items to delete."""
 
 import argparse
 import os
@@ -10,11 +10,12 @@ import stat
 import subprocess
 import sys
 import time
+from typing import NamedTuple
 
 # Use macOS tools, even from a project shell with a custom PATH or Git worktree.
 SYSTEM_PATH = os.confstr("CS_PATH")
 
-# Only these paths, validated plugin staging directories and opt-in Cargo targets can go.
+# Only caches here and validated staging/build directories qualify for automatic cleanup.
 CACHES = (
     "Library/Caches/go-build",
     "Library/Caches/pnpm/metadata-v1.3",
@@ -24,14 +25,18 @@ CACHES = (
     ".npm/_cacache",
     ".gradle/caches/build-cache-1",
 )
-REPORT_ONLY = (
-    "Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw",
-    "Library/Application Support/rancher-desktop/lima",
-    "Library/Application Support/Claude/vm_bundles",
-    "Library/Application Support/Cursor/User",
-    ".local/share/opencode",
-    ".asdf/installs",
-)
+DOCKER = "Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw"
+# These never qualify by age. Show the consequence next to each selected path.
+DATA = {
+    DOCKER: "Erases ALL local Docker images, containers, volumes and databases.",
+    "Library/Application Support/rancher-desktop/lima": "Erases the Rancher VM and its volumes.",
+    "Library/Application Support/Claude/vm_bundles": "Erases Claude VM disks and local VM data.",
+    "Library/Application Support/Cursor/User/globalStorage": "Erases Cursor chats and global state.",
+    "Library/Application Support/Cursor/User/workspaceStorage": "Erases Cursor workspace state.",
+    "Library/Application Support/Cursor/User/History": "Erases Cursor local file history.",
+    ".local/share/opencode": "Erases OpenCode chats, credentials, snapshots and local tools.",
+    ".asdf/installs": "Uninstalls all asdf versions and their installed tools.",
+}
 STAGING = re.compile(r"openai-bundled\.staging-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 CARGO_TAG = b"Signature: 8a477f597d28d172789f06886806bc55"
 
@@ -62,15 +67,18 @@ def cargo_cache(path):
     if tag.is_symlink() or not tag.is_file() or manifest.is_symlink() or not manifest.is_file():
         return False
     with tag.open("rb") as f:
-        if f.readline(128).rstrip() != CARGO_TAG:
-            return False
+        return f.readline(128).rstrip() == CARGO_TAG
+
+
+def ignored_and_untracked(path):
     git = ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(path.parent)]
     env = {"PATH": SYSTEM_PATH, "HOME": str(Path.home()), "GIT_CONFIG_GLOBAL": os.devnull,
            "GIT_CONFIG_NOSYSTEM": "1"}
-    ignored = subprocess.run(git + ["check-ignore", "-q", "--", "target/"], env=env)
+    ignored = subprocess.run(git + ["check-ignore", "-q", "--", path.name + "/"],
+                             env=env, stderr=subprocess.DEVNULL)
     if ignored.returncode != 0:
         return False
-    tracked = subprocess.run(git + ["ls-files", "-z", "--", "target/"], env=env,
+    tracked = subprocess.run(git + ["ls-files", "-z", "--", path.name + "/"], env=env,
                              stdout=subprocess.PIPE)
     return tracked.returncode == 0 and not tracked.stdout
 
@@ -79,8 +87,13 @@ def project_data(root, depth=0):
     # Cover org/repo/backend without descending into build, dependency or data trees.
     if not root.is_dir() or root.is_symlink():
         return
-    if (root / ".local").is_dir():
-        yield root / ".local", "report"
+    local = root / ".local"
+    if local.is_dir() and not local.is_symlink():
+        # A running tool in one folder must not block cleanup of sibling experiments.
+        # Never offer the entire tree: it can also contain patches and loose source files.
+        for folder in local.iterdir():
+            if folder.is_dir() and not folder.is_symlink() and not folder.name.startswith("."):
+                yield folder, "project"
     if (root / "Cargo.toml").is_file() and (root / "target").is_dir():
         yield root / "target", "cargo"
     if depth < 3:
@@ -103,8 +116,8 @@ def candidates(home):
         for path in base.iterdir():
             if STAGING.fullmatch(path.name):
                 yield path, "staging"
-    for name in REPORT_ONLY:
-        yield home / name, "report"
+    for name in DATA:
+        yield home / name, name
     projects = Path(os.environ.get("PROJECTS_DIR") or home / "Code")
     if projects == home / "Development" and not projects.exists():
         projects = home / "Code"
@@ -117,7 +130,7 @@ def candidates(home):
 
 
 def inspect_tree(path, cutoff):
-    """Count allocated blocks. A fresh descendant protects the entire tree."""
+    """Count allocated blocks once, without following links or crossing mounts."""
     size = 0
     device = path.stat().st_dev
     stack = [path]
@@ -137,39 +150,95 @@ def inspect_tree(path, cutoff):
             stale = False
         if stat.S_ISDIR(info.st_mode):
             stack.extend(item.iterdir())
-        elif not stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode):
+        elif not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)
+                  or stat.S_ISSOCK(info.st_mode)):
             raise ValueError("special file")
     return size, stale
 
 
-def eligible(path, kind, home, cutoff, busy):
-    if (not plain(path, home) or not path.is_dir() or path in busy
-            or path.stat().st_dev != home.stat().st_dev):
-        return 0, "protected"
+class Item(NamedTuple):
+    path: Path
+    kind: str
+    size: int
+    status: str
+    identity: tuple
+
+
+def protection(path, kind, home, busy):
+    if path in busy:
+        return "in use"
+    info = path.lstat()
+    if info.st_dev != home.stat().st_dev or info.st_uid != os.getuid():
+        return "protected"
+    if kind == DOCKER:
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            return "protected"
+        if (home / ".docker/run/docker.sock").is_socket():
+            return "quit Docker"
+    elif not path.is_dir():
+        return "protected"
     if kind == "staging":
         plugins = path / "plugins"
         if list(path.iterdir()) != [plugins] or not plugins.is_dir() or plugins.is_symlink():
-            return 0, "protected"
+            return "protected"
         names = {p.name for p in plugins.iterdir()}
         if not names or not names <= {"browser", "chrome", "computer-use", "sites", "visualize"}:
-            return 0, "protected"
+            return "protected"
     if kind == "cargo" and not cargo_cache(path):
-        return 0, "protected"
-    size, stale = inspect_tree(path, cutoff)
-    return size, "eligible" if stale else "recent"
+        return "protected"
+    if kind in {"project", "cargo"} and (
+            (path / ".git").exists() or not ignored_and_untracked(path)):
+        return "Git protected"
+    return None
 
 
-def usage(path):
-    output = subprocess.check_output(["du", "-skx", str(path)], env={"PATH": SYSTEM_PATH})
-    return int(output.split()[0]) * 1024
+def inspect_item(path, kind, home, busy, cutoff, builds):
+    if not plain(path, home):
+        raise ValueError("unsafe path")
+    info = path.lstat()
+    identity = (info.st_dev, info.st_ino, info.st_ctime_ns)
+    status = protection(path, kind, home, busy)
+    if status or kind in DATA or kind == "project":
+        # Fast size report for large data trees. Inspect their contents only if selected.
+        output = subprocess.check_output(["du", "-skx", str(path)], env={"PATH": SYSTEM_PATH})
+        size = int(output.split()[0]) * 1024
+        status = status or "data"
+    else:
+        size, stale = inspect_tree(path, cutoff)
+        if kind == "cargo" and not builds:
+            status = "build"
+        else:
+            status = "automatic" if stale else "recent"
+    return Item(path, kind, size, status, identity)
+
+
+def choose(options, home):
+    answer = input("Extra items to delete (numbers separated by spaces, Enter for none): ").strip()
+    if not answer:
+        return []
+    tokens = answer.replace(",", " ").split()
+    if not tokens or any(t not in options for t in tokens):
+        raise ValueError("invalid selection")
+    chosen = [options[t] for t in dict.fromkeys(tokens)]
+    print("Permanently delete these entire items in addition to automatic cleanup?")
+    for item in chosen:
+        effect = DATA.get(item.kind, "Removes build output or cache files.")
+        if item.kind == "project":
+            effect = "Erases this folder and all of its contents, including any unsaved research."
+        print(f"  ~/{item.path.relative_to(home)} ({item.size / 1e9:.3f} GB)\n    {effect}")
+    if input("Type DELETE to confirm, anything else cancels: ") != "DELETE":
+        raise ValueError("not confirmed")
+    return chosen
 
 
 def main(argv=None):
     # The Nix store adds a hash to the filename. Show the public command instead.
     prog = "dotfiles cleanup" if Path(__file__).name.endswith("-cleanup.py") else None
     parser = argparse.ArgumentParser(prog=prog, description=__doc__, allow_abbrev=False)
-    parser.add_argument("--apply", action="store_true", help="delete eligible directories permanently")
-    parser.add_argument("--builds", action="store_true", help="include ignored Cargo target directories")
+    parser.add_argument("--apply", action="store_true",
+                        help="clear automatic items and select extras in a terminal")
+    parser.add_argument("--builds", action="store_true",
+                        help="automatically include stale ignored Cargo targets")
     parser.add_argument("--days", type=int, default=14, help="minimum idle days (default 14, minimum 1)")
     args = parser.parse_args(argv)
     if not 1 <= args.days <= 36500:
@@ -177,52 +246,75 @@ def main(argv=None):
     home = Path.home().resolve(strict=True)
     if home == home.parent or os.getuid() == 0 or home.stat().st_uid != os.getuid():
         parser.error("run as the owner of the home directory, without sudo")
-    cutoff = time.time() - args.days * 86400
+    started = time.time()
+    cutoff = started - args.days * 86400
     before = shutil.disk_usage(home).free
     print(f"{'APPLY' if args.apply else 'PREVIEW'} | {before / 1e9:.1f} GB free | "
-          f"minimum age {args.days} days", flush=True)
+          f"automatic cleanup after {args.days} days", flush=True)
     busy = busy_dirs()
-    plan, rows = [], {}
+    items = []
     failed = False
     for path, kind in candidates(home):
         try:
-            if not path.exists() or not plain(path, home):
-                continue
-            if kind == "report" or (kind == "cargo" and not args.builds):
-                size, status = usage(path), "report only" if kind == "report" else "needs --builds"
-            else:
-                size, status = eligible(path, kind, home, cutoff, busy)
-                if status == "eligible":
-                    plan.append((path, kind, size))
-                elif status == "protected":
-                    size = usage(path)
-            label = "Codex staging directories" if kind == "staging" else f"~/{path.relative_to(home)}"
-            key = (status, label)
-            rows[key] = rows.get(key, 0) + size
+            if path.exists() and plain(path, home) and str(path).isprintable():
+                items.append(inspect_item(path, kind, home, busy, cutoff, args.builds))
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
             print(f"Skipped {path}: {error}", file=sys.stderr)
             failed = True
-    for (status, label), size in sorted(rows.items(), key=lambda row: -row[1]):
-        print(f"{size / 1e9:8.3f} GB  {status:15} {label}")
-    print(f"Eligible directories: {len(plan)} ({sum(x[2] for x in plan) / 1e9:.3f} GB estimated)")
+
+    plan, options, staging = [], {}, {}
+    for item in sorted(items, key=lambda x: -x.size):
+        if item.status == "automatic":
+            plan.append(item)
+        if item.kind == "staging":
+            staging[item.status] = staging.get(item.status, 0) + item.size
+            continue
+        number = ""
+        if item.status in {"data", "build", "recent"}:
+            number = str(len(options) + 1)
+            options[number] = item
+        label = f"~/{item.path.relative_to(home)}"
+        print(f"{number:>3}  {item.size / 1e9:8.3f} GB  {item.status:14} {label}")
+    for status, size in staging.items():
+        print(f"     {size / 1e9:8.3f} GB  {status:14} Codex staging directories")
+    print(f"Automatic cleanup: {sum(i.size for i in plan) / 1e9:.3f} GB estimated")
     if not args.apply:
-        print("No changes. Add --apply to delete eligible caches.")
+        print("No changes. Run with --apply to clean automatic items and choose numbered extras.")
         return int(failed)
+    if options:
+        if sys.stdin.isatty():
+            try:
+                plan.extend(choose(options, home))
+            except (ValueError, EOFError, KeyboardInterrupt):
+                print("Cancelled. Nothing deleted.")
+                return 1
+        else:
+            print("No interactive terminal. Skipping numbered items.")
+
+    removed = 0
     if plan:
         busy = busy_dirs()
-    removed = 0
-    for path, kind, size in plan:
+    for item in plan:
+        path, kind = item.path, item.kind
         try:
-            if eligible(path, kind, home, cutoff, busy) != (size, "eligible"):
-                print(f"Skipped changed or active directory: {path}", file=sys.stderr)
-                continue
-            shutil.rmtree(path)
+            if inspect_item(path, kind, home, busy, cutoff, args.builds) != item:
+                raise ValueError("changed or active since scan")
+            if item.status != "automatic":
+                # A selection can override age, never activity, ownership or mount checks.
+                _, unchanged = inspect_tree(path, started)
+                if (not unchanged or not plain(path, home)
+                        or protection(path, kind, home, busy_dirs())):
+                    raise ValueError("changed or active since scan")
+            if kind == DOCKER:
+                path.unlink()
+            else:
+                shutil.rmtree(path)
             removed += 1
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
-            print(f"Failed to clean {path}: {error}", file=sys.stderr)
+            print(f"Skipped {path}: {error}", file=sys.stderr)
             failed = True
     after = shutil.disk_usage(home).free
-    print(f"Directories removed: {removed}. Free space: {after / 1e9:.1f} GB "
+    print(f"Items removed: {removed}. Free space: {after / 1e9:.1f} GB "
           f"({(after - before) / 1e9:+.2f} GB change).")
     return int(failed)
 

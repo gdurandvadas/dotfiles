@@ -35,24 +35,29 @@ checkout before applying Home Manager, use `bash apps/scripts/dotfiles.sh cleanu
 Python 3.9 or newer. The installed command includes its own Python interpreter.
 
 ```sh
-dotfiles cleanup                         # preview caches and large data directories
-dotfiles cleanup --apply                 # delete only eligible caches
-dotfiles cleanup --builds --days 30      # preview caches and older Cargo builds
+dotfiles cleanup                         # preview sizes and available choices
+dotfiles cleanup --apply                 # clean automatic items and choose extras
+dotfiles cleanup --builds --days 30      # preview with automatic cleanup of older builds
 dotfiles cleanup --builds --days 30 --apply
 ```
 
-- The default minimum age is 14 days. A recent modification anywhere in a cache protects
-  the whole directory. Close build tools first. The command checks your open files with
-  `lsof` and rechecks candidates before removal. Deletion is permanent.
-- Candidates include abandoned Codex plugin staging folders, sample model caches, Go build
-  data, npm downloads, pnpm metadata and the Gradle build cache. Tools may download or
-  rebuild these files next time.
-- `--builds` includes Cargo `target` directories up to three project levels under
-  `PROJECTS_DIR` (default `~/Code`). A Cargo manifest, cache signature, Git ignore rule
-  and absence of tracked files are required. Keep unique files outside build directories.
-- Project `.local` data, VM disks, application databases and legacy asdf installs are for
-  review only. The command never runs Docker, uses admin privileges or prunes toolchains.
-  Reported GB use allocated blocks. Shared APFS blocks can reduce the space recovered.
+In a terminal, `--apply` lists numbered items in addition to automatic cleanup. Enter the
+numbers shown in that run, separated by spaces or commas. Review the exact paths and type
+`DELETE` to permanently remove them. A different confirmation cancels the entire run.
+Press Enter at the first prompt for automatic cleanup alone. Non-interactive runs skip
+all numbered items.
+
+- Automatic cleanup covers stale Codex plugin staging, sample model caches, Go build
+  data, npm downloads, pnpm metadata and the Gradle build cache. The default age is
+  14 days. `--builds` adds eligible Cargo targets. Tools may rebuild or download files.
+- You can select newer caches and builds, ignored project `.local` subfolders, old asdf
+  installations, application data and VM disks. **Selecting Docker.raw erases all local
+  Docker images, containers, and volumes, including any databases.** Quit the corresponding
+  app first. Only select data you can afford to lose.
+- The script checks open files and rechecks choices before removal. Project folders
+  must be ignored and untracked. Cargo targets also need a manifest and cache tag.
+  Project discovery covers three levels under `PROJECTS_DIR` (default `~/Code`).
+  Sizes use allocated blocks. Shared APFS blocks can reduce the space recovered.
 
 Use `PROJECTS_DIR="$HOME/Development" dotfiles cleanup` for a different project root.
 Choose a regular directory inside your home, outside hidden folders and Library.
