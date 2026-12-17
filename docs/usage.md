@@ -19,6 +19,7 @@ language servers and custom commands, and manages configuration files.
 | `dotfiles workstation apply`               | Apply everything: brew installs/upgrades + Home Manager config        |
 | `dotfiles apply`                           | Apply Home Manager config only (no brew changes)                      |
 | `dotfiles update [--darwin]`               | Update flake inputs, then apply; `--darwin` also runs darwin-rebuild  |
+| `dotfiles cleanup` | Preview disk usage and idle caches |
 | `direnv allow`                             | Activate a project-local Nix dev environment (`.envrc`)               |
 | `codex` | Launch Codex CLI |
 | `z <project>`                              | Open a project in Zed                                                 |
@@ -26,6 +27,40 @@ language servers and custom commands, and manages configuration files.
 > **When to use which apply command:**
 > - `dotfiles workstation apply` — canonical. Installs/upgrades brew packages AND applies config. Use this after adding a new brew package.
 > - `dotfiles apply` — config files only. No brew interaction. Use this for quick config edits.
+
+## Disk space
+
+Run `dotfiles cleanup` for a read-only report, sorted by size. To try the command from a
+checkout before applying Home Manager, use `bash apps/scripts/dotfiles.sh cleanup` with
+Python 3.9 or newer. The installed command includes its own Python interpreter.
+
+```sh
+dotfiles cleanup                         # preview caches and large data directories
+dotfiles cleanup --apply                 # delete only eligible caches
+dotfiles cleanup --builds --days 30      # preview caches and older Cargo builds
+dotfiles cleanup --builds --days 30 --apply
+```
+
+- The default minimum age is 14 days. A recent modification anywhere in a cache protects
+  the whole directory. Close build tools first. The command checks your open files with
+  `lsof` and rechecks candidates before removal. Deletion is permanent.
+- Candidates include abandoned Codex plugin staging folders, sample model caches, Go build
+  data, npm downloads, pnpm metadata and the Gradle build cache. Tools may download or
+  rebuild these files next time.
+- `--builds` includes Cargo `target` directories up to three project levels under
+  `PROJECTS_DIR` (default `~/Code`). A Cargo manifest, cache signature, Git ignore rule
+  and absence of tracked files are required. Keep unique files outside build directories.
+- Project `.local` data, VM disks, application databases and legacy asdf installs are for
+  review only. The command never runs Docker, uses admin privileges or prunes toolchains.
+  Reported GB use allocated blocks. Shared APFS blocks can reduce the space recovered.
+
+Use `PROJECTS_DIR="$HOME/Development" dotfiles cleanup` for a different project root.
+Choose a regular directory inside your home, outside hidden folders and Library.
+For a one-off Rust test run with less build data, use `CARGO_INCREMENTAL=0 cargo test`.
+This trades slower repeated builds for less incremental state.
+
+Run the cleanup tests on macOS with `python3 -B -m unittest discover -s tests -v`.
+They use temporary home directories.
 
 ## Per-project environments
 

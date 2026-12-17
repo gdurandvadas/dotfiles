@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Unified script for Home Manager and nix-darwin applies.
+# Home Manager, nix-darwin and local maintenance.
 # Usage:
+#   dotfiles cleanup [--builds] [--days N] [--apply] → preview or clear stale caches
 #   dotfiles apply             → apply Home Manager config only
 #   dotfiles workstation apply → apply nix-darwin, brew, and Home Manager
 #   dotfiles update [--darwin] → nix flake update, then apply Home Manager config
@@ -9,10 +10,12 @@ set -e
 DOTFILES="${DOTFILES_DIR:-$HOME/.config/dotfiles}"
 
 usage() {
-  echo "Usage: dotfiles apply"
+  echo "Usage: dotfiles cleanup [--builds] [--days N] [--apply]"
+  echo "       dotfiles apply"
   echo "       dotfiles workstation apply"
   echo "       dotfiles update [--darwin] [nix flake update inputs...]"
   echo ""
+  echo "  cleanup           - preview idle caches or remove them with --apply"
   echo "  apply             - apply Home Manager config (config files only)"
   echo "  workstation apply - apply nix-darwin config (also runs brew installs/upgrades)"
   echo "  update            - nix flake update, then apply Home Manager config"
@@ -21,6 +24,10 @@ usage() {
 }
 
 case "${1:-}" in
+  cleanup)
+    shift
+    exec "${cleanup_python:-python3}" -I -B "${cleanup_script:-$(dirname "$0")/cleanup.py}" "$@"
+    ;;
   apply)
     exec nix run "$DOTFILES#apply" -- "${@:2}"
     ;;

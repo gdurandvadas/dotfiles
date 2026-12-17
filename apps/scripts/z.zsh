@@ -5,7 +5,7 @@
 #   z                → prints usage and lists top-level dirs
 
 z() {
-  local projects="${PROJECTS_DIR:-$HOME/Development}"
+  local projects="${PROJECTS_DIR:-$HOME/Code}"
 
   if (( $# == 0 )); then
     echo "Usage: z <dir> [subdir]"
@@ -40,7 +40,7 @@ z() {
 }
 
 _z() {
-  local projects_dir="${PROJECTS_DIR:-$HOME/Development}"
+  local projects_dir="${PROJECTS_DIR:-$HOME/Code}"
 
   if (( CURRENT == 2 )); then
     local -a dirs

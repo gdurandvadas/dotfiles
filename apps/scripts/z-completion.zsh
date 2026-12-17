@@ -2,7 +2,7 @@
 # Sourced from ~/.zsh on shell init.
 
 _z() {
-  local projects_dir="${PROJECTS_DIR:-$HOME/Development}"
+  local projects_dir="${PROJECTS_DIR:-$HOME/Code}"
 
   # Arg 1: top-level directories under PROJECTS_DIR
   if (( CURRENT == 2 )); then
