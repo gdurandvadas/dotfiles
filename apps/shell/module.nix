@@ -1,7 +1,7 @@
 { config, ... }: {
   home.sessionVariables = {
     XDG_CONFIG_HOME = "$HOME/.config";
-    PROJECTS_DIR    = "$HOME/Development";
+    PROJECTS_DIR    = "\${PROJECTS_DIR:-$HOME/Code}";
     CLICKUP_MCP_URL = "https://mcp.clickup.com/mcp";
   };
 

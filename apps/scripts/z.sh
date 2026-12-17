@@ -8,7 +8,7 @@
 
 set -euo pipefail
 
-readonly PROJECTS="${PROJECTS_DIR:-$HOME/Development}"
+readonly PROJECTS="${PROJECTS_DIR:-$HOME/Code}"
 
 err() {
   echo "$*" >&2

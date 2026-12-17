@@ -9,7 +9,10 @@ let
     sudo DOTFILES_DIR="$DOTFILES" darwin-rebuild switch --flake "$DOTFILES#workstation" --impure "$@"
   '';
 
-  dotfiles = pkgs.writeShellScriptBin "dotfiles" (builtins.readFile ./dotfiles.sh);
+  dotfiles = pkgs.writeShellScriptBin "dotfiles" (''
+    cleanup_python=${pkgs.python3}/bin/python3
+    cleanup_script=${./cleanup.py}
+  '' + builtins.readFile ./dotfiles.sh);
   z = pkgs.writeShellScriptBin "z" (builtins.readFile ./z.sh);
   git-update-all = pkgs.writeShellScriptBin "git-update-all" (builtins.readFile ./git-update-all.sh);
 in {
